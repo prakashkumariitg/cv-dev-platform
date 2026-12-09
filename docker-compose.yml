@@ -41,14 +41,29 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # Mock servers generated from the API contracts. They return the examples in the specs and
+  # reject requests that don't match the contract (wrong fields, missing headers, missing auth).
+  prism-ledger:
+    image: stoplight/prism:5
+    container_name: cvp-prism-ledger
+    command: mock --multiprocess=false -h 0.0.0.0 -p 4010 /contracts/ledger-openapi.yaml
+    volumes:
+      - ./contracts:/contracts:ro
+    ports:
+      - "4010:4010"
+    restart: unless-stopped
+
+  prism-risk:
+    image: stoplight/prism:5
+    container_name: cvp-prism-risk
+    command: mock --multiprocess=false -h 0.0.0.0 -p 4011 /contracts/risk-openapi.yaml
+    volumes:
+      - ./contracts:/contracts:ro
+    ports:
+      - "4011:4011"
+    restart: unless-stopped
+
   # --- Added later in the plan (uncomment when you reach that step) ---
-  # Fri 11 Dec: Prism mock of the ledger API, built from contracts/ledger-openapi.yaml
-  # prism:
-  #   image: stoplight/prism:5
-  #   command: mock -h 0.0.0.0 /contracts/ledger-openapi.yaml
-  #   volumes: ["./contracts:/contracts:ro"]
-  #   ports: ["4010:4010"]
-  #
   # January (gate F1): Redpanda as a Kafka-compatible broker for the outbox
   # redpanda:
   #   image: redpandadata/redpanda:latest

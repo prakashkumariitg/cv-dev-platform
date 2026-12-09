@@ -1,0 +1,250 @@
+openapi: 3.1.0
+info:
+  title: Fraud Risk Scoring API
+  version: 0.1.0
+  summary: Real-time approve / hold / block decisions for ledger transfers.
+  description: |
+    Contract between the ledger service (caller) and the risk service (both inside project A).
+
+    - The ledger calls `POST /v1/score` **before** moving money, with a **50 ms timeout**.
+    - If the call times out, fails or returns an error, the **ledger** applies its own simple rules and records
+      `source: rules_fallback` on the transfer. The risk service never needs to know about the fallback.
+    - Money is in minor units (paise). Scoring is read-only: it never changes ledger state, so it needs no
+      idempotency key. The risk service updates its live velocity features from the ledger's event stream
+      (planned for January), not from this call.
+servers:
+  - url: http://localhost:8090
+    description: Local risk service
+  - url: http://localhost:4011
+    description: Prism mock (0-dev-platform docker-compose)
+
+security: []
+
+tags:
+  - name: Scoring
+  - name: Operations
+
+paths:
+  /v1/score:
+    post:
+      operationId: scoreTransfer
+      tags: [Scoring]
+      description: Returns a fraud probability, a decision from the configured thresholds and the top reasons in plain language. Must answer well within the ledger's 50 ms timeout.
+      summary: Score a proposed transfer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScoreRequest'
+            example:
+              transfer_id: trf_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+              source_account_id: acc_01JF8Q2Z7X3M9K4T6V5B1N0C2D
+              destination_account_id: acc_01JF8Q3A1B2C3D4E5F6G7H8J9K
+              amount: 12550
+              currency: INR
+              requested_at: '2026-12-11T10:15:30Z'
+      responses:
+        '200':
+          description: The decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScoreResponse'
+        '400':
+          description: Invalid request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://errors.risk.local/validation_error
+                title: Validation error
+                status: 400
+                code: validation_error
+                detail: amount must be greater than 0
+        '503':
+          description: Model not loaded or a dependency (Redis) is down. The ledger falls back to rules.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://errors.risk.local/unavailable
+                title: Service unavailable
+                status: 503
+                code: unavailable
+
+  /v1/model:
+    get:
+      operationId: getModelInfo
+      tags: [Scoring]
+      description: Used for dashboards and to record which model made each decision.
+      summary: Get the loaded model version and decision thresholds
+      responses:
+        '200':
+          description: Model information.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelInfo'
+
+  /healthz:
+    get:
+      operationId: health
+      tags: [Operations]
+      description: Ready only when the model is loaded and Redis is reachable.
+      summary: Liveness and readiness
+      responses:
+        '200':
+          description: Ready to score.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+                model_loaded: true
+                redis: ok
+        '503':
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: degraded
+                model_loaded: false
+                redis: ok
+
+components:
+  schemas:
+    ScoreRequest:
+      type: object
+      required: [transfer_id, source_account_id, destination_account_id, amount, currency, requested_at]
+      additionalProperties: false
+      properties:
+        transfer_id:
+          type: string
+          pattern: '^trf_[0-9A-HJKMNP-TV-Z]{26}$'
+        source_account_id:
+          type: string
+          pattern: '^acc_[0-9A-HJKMNP-TV-Z]{26}$'
+        destination_account_id:
+          type: string
+          pattern: '^acc_[0-9A-HJKMNP-TV-Z]{26}$'
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Minor units (paise).
+        currency:
+          type: string
+          enum: [INR]
+        requested_at:
+          type: string
+          format: date-time
+          description: When the transfer was requested. Used for time-of-day and velocity features.
+
+    ScoreResponse:
+      type: object
+      example:
+        transfer_id: trf_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+        decision: hold
+        score: 0.83
+        reasons:
+          - code: velocity_5m_high
+            detail: 6 transfers from this account in the last 5 minutes (usual is under 2).
+          - code: new_payee
+            detail: First transfer to this recipient.
+        model_version: lgbm-2026-12-22
+        scored_in_ms: 7.4
+      required: [transfer_id, decision, score, reasons, model_version, scored_in_ms]
+      properties:
+        transfer_id:
+          type: string
+          example: trf_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+        decision:
+          type: string
+          enum: [approve, hold, block]
+          example: hold
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Estimated probability that the transfer is fraudulent.
+          example: 0.83
+        reasons:
+          type: array
+          description: Top factors behind the decision, in plain language (shown to users by the agent).
+          maxItems: 5
+          items:
+            type: object
+            required: [code, detail]
+            properties:
+              code:
+                type: string
+                example: velocity_5m_high
+              detail:
+                type: string
+                example: 6 transfers from this account in the last 5 minutes (usual is under 2).
+        model_version:
+          type: string
+          example: lgbm-2026-12-22
+        scored_in_ms:
+          type: number
+          description: Time spent scoring inside the service.
+          example: 7.4
+
+    ModelInfo:
+      type: object
+      required: [model_version, trained_at, thresholds]
+      properties:
+        model_version:
+          type: string
+          example: lgbm-2026-12-22
+        trained_at:
+          type: string
+          format: date-time
+          example: '2026-12-22T18:00:00Z'
+        thresholds:
+          type: object
+          description: '`score < hold` → approve; `hold ≤ score < block` → hold; `score ≥ block` → block.'
+          required: [hold, block]
+          properties:
+            hold:
+              type: number
+              example: 0.4
+            block:
+              type: number
+              example: 0.9
+
+    Health:
+      type: object
+      required: [status, model_loaded, redis]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        model_loaded:
+          type: boolean
+        redis:
+          type: string
+          enum: [ok, down]
+
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+          enum: [validation_error, unavailable]
+        detail:
+          type: string

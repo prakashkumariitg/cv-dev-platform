@@ -1,0 +1,970 @@
+openapi: 3.1.0
+info:
+  title: Payment Ledger API
+  version: 0.1.0
+  summary: Double-entry payment ledger with real-time fraud decisions.
+  description: |
+    Contract between the ledger service (project A) and its clients, including the AI support agent (project C).
+
+    Conventions:
+    - **Money** is an integer number of minor units (paise for INR). `12550` means ₹125.50. Never floats.
+    - **Idempotency**: every `POST` requires an `Idempotency-Key` header. Replaying a key with the same body
+      returns the original status and body, with `Idempotent-Replayed: true`. Reusing a key with a different
+      body returns `422 idempotency_key_reused`. Keys are kept for 24 hours.
+    - **Errors** use RFC 9457 problem details (`application/problem+json`) with a stable `code`.
+    - **Pagination** is cursor-based: `limit` plus `starting_after` (the last id of the previous page).
+    - **Money-moving actions requested by the agent** go through action intents: the agent can create an intent,
+      but only a human (a token with `intents:confirm`) can confirm it. The LLM can never confirm its own action.
+servers:
+  - url: http://localhost:8080
+    description: Local ledger service
+  - url: http://localhost:4010
+    description: Prism mock (0-dev-platform docker-compose)
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Accounts
+  - name: Transfers
+  - name: Action intents
+    description: Human-in-the-loop confirmation for actions requested by the AI agent.
+  - name: Disputes
+
+paths:
+  /v1/accounts:
+    post:
+      tags: [Accounts]
+      operationId: createAccount
+      description: Creates an empty account. Money enters through transfers from a funding account, so every balance stays explainable by entries.
+      summary: Create an account
+      security:
+        - bearerAuth: [ledger:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAccountRequest'
+            example:
+              owner_name: Asha Verma
+              currency: INR
+      responses:
+        '201':
+          description: Account created (or replayed).
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/accounts/{account_id}:
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      description: Returns account details. Use the balance endpoint for money.
+      summary: Get an account
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/accounts/{account_id}/balance:
+    get:
+      tags: [Accounts]
+      operationId: getBalance
+      summary: Get an account's balance
+      description: |
+        `posted` counts only posted entries. `pending_debits` is money reserved by held transfers.
+        `available = posted - pending_debits` is what the account can spend now.
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The balance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Balance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/accounts/{account_id}/entries:
+    get:
+      tags: [Accounts]
+      operationId: listEntries
+      description: The append-only history behind the balance. Every transfer that moved money has one debit and one credit entry.
+      summary: List an account's journal entries (newest first)
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/StartingAfter'
+      responses:
+        '200':
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntryList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/transfers:
+    post:
+      tags: [Transfers]
+      operationId: createTransfer
+      summary: Create a transfer
+      description: |
+        The ledger asks the risk service for a decision (50 ms budget; rules fallback on timeout), then:
+        - `approve` → the transfer is **posted** (balanced debit and credit entries written).
+        - `hold` → the transfer is **held**: funds are reserved until it is posted, voided or expires.
+        - `block` → the transfer is **blocked**: recorded, but no money moves.
+        All three return `201`: the request succeeded, and `status` and `risk` say what happened.
+      security:
+        - bearerAuth: [ledger:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTransferRequest'
+            example:
+              source_account_id: acc_01JF8Q2Z7X3M9K4T6V5B1N0C2D
+              destination_account_id: acc_01JF8Q3A1B2C3D4E5F6G7H8J9K
+              amount: 12550
+              currency: INR
+              description: Rent share for December
+      responses:
+        '201':
+          description: Transfer recorded (or replayed). Check `status`.
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    get:
+      tags: [Transfers]
+      operationId: listTransfers
+      description: Used by the agent to find the transfer a user is asking about.
+      summary: List transfers (newest first)
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - name: account_id
+          in: query
+          description: Only transfers where this account is the source or destination.
+          schema:
+            $ref: '#/components/schemas/AccountIdValue'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TransferStatus'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/StartingAfter'
+      responses:
+        '200':
+          description: A page of transfers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/transfers/{transfer_id}:
+    get:
+      tags: [Transfers]
+      operationId: getTransfer
+      description: The `risk` object explains why a transfer was approved, held or blocked, so the agent can explain it to the user.
+      summary: Get a transfer, including its fraud decision and reasons
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - $ref: '#/components/parameters/TransferId'
+      responses:
+        '200':
+          description: The transfer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/transfers/{transfer_id}/post:
+    post:
+      tags: [Transfers]
+      operationId: postHeldTransfer
+      summary: Post a held transfer (release the reserved funds to the destination)
+      description: Only valid when `status` is `held`. Typically done after a fraud review clears the transfer.
+      security:
+        - bearerAuth: [ledger:review]
+      parameters:
+        - $ref: '#/components/parameters/TransferId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Transfer posted (or replayed).
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/transfers/{transfer_id}/void:
+    post:
+      tags: [Transfers]
+      operationId: voidHeldTransfer
+      summary: Void a held transfer (return the reserved funds to the source)
+      description: Only valid when `status` is `held`.
+      security:
+        - bearerAuth: [ledger:review]
+      parameters:
+        - $ref: '#/components/parameters/TransferId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Transfer voided (or replayed).
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/action-intents:
+    post:
+      tags: [Action intents]
+      operationId: createActionIntent
+      summary: Request an action that needs human confirmation
+      description: |
+        Called by the AI agent. Nothing happens to money or disputes until a human confirms the intent.
+        The response includes a plain-language `summary` to show the user.
+      security:
+        - bearerAuth: [intents:create]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateActionIntentRequest'
+            example:
+              type: create_dispute
+              params:
+                transfer_id: trf_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+                reason: not_recognized
+                details: I don't recognise this payment.
+      responses:
+        '201':
+          description: Intent created and awaiting confirmation (or replayed).
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionIntent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/action-intents/{intent_id}:
+    get:
+      tags: [Action intents]
+      operationId: getActionIntent
+      description: Used by the agent to check whether the human has confirmed, cancelled or let the intent expire.
+      summary: Get an action intent
+      security:
+        - bearerAuth: [intents:create]
+      parameters:
+        - $ref: '#/components/parameters/IntentId'
+      responses:
+        '200':
+          description: The intent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionIntent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/action-intents/{intent_id}/confirm:
+    post:
+      tags: [Action intents]
+      operationId: confirmActionIntent
+      summary: Confirm an intent (human only) and execute it
+      description: Requires the `intents:confirm` scope, which the agent's token never has.
+      security:
+        - bearerAuth: [intents:confirm]
+      parameters:
+        - $ref: '#/components/parameters/IntentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Intent confirmed and executed (or replayed). See `result`.
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionIntent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/action-intents/{intent_id}/cancel:
+    post:
+      tags: [Action intents]
+      operationId: cancelActionIntent
+      description: Used when the user changes their mind before confirming. Executed or expired intents cannot be cancelled.
+      summary: Cancel an intent that has not been confirmed
+      security:
+        - bearerAuth: [intents:create]
+      parameters:
+        - $ref: '#/components/parameters/IntentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Intent cancelled (or replayed).
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionIntent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/disputes/{dispute_id}:
+    get:
+      tags: [Disputes]
+      operationId: getDispute
+      description: Returns the dispute created when a `create_dispute` intent was confirmed.
+      summary: Get a dispute
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - name: dispute_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^dsp_[0-9A-HJKMNP-TV-Z]{26}$'
+          example: dsp_01JF8S5H4G3F2E1D0C9B8A7Z6Y
+      responses:
+        '200':
+          description: The dispute.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dispute'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: oauth2
+      description: |
+        Bearer tokens carrying scopes. The AI agent's token has `ledger:read` and `intents:create` only.
+        `ledger:review` is for fraud reviewers; `intents:confirm` is for the human end user's session.
+        Local development uses static tokens; the token endpoint is a placeholder.
+      flows:
+        clientCredentials:
+          tokenUrl: http://localhost:8080/oauth/token
+          scopes:
+            ledger:read: Read accounts, balances, entries, transfers and disputes
+            ledger:write: Create accounts and transfers
+            ledger:review: Post or void held transfers (fraud reviewers)
+            intents:create: Create, read and cancel action intents (the AI agent)
+            intents:confirm: Confirm action intents (human users only)
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique key for this request (a UUID v4 is recommended). Kept for 24 hours.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 255
+      example: 5f1c7a2e-8d4b-4c1e-9a3f-2b6d0e7c9f11
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/AccountIdValue'
+    TransferId:
+      name: transfer_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/TransferIdValue'
+    IntentId:
+      name: intent_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^int_[0-9A-HJKMNP-TV-Z]{26}$'
+      example: int_01JF8S2C3D4E5F6G7H8J9K0M1N
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    StartingAfter:
+      name: starting_after
+      in: query
+      description: Return items after this id (the last id from the previous page).
+      schema:
+        type: string
+
+  headers:
+    IdempotentReplayed:
+      description: '`true` when this response is a stored replay of an earlier request with the same key.'
+      schema:
+        type: boolean
+
+  responses:
+    BadRequest:
+      description: Malformed request or failed validation.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://errors.ledger.local/validation_error
+            title: Validation error
+            status: 400
+            code: validation_error
+            detail: amount must be greater than 0
+    Unauthorized:
+      description: Missing or invalid token.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://errors.ledger.local/unauthorized
+            title: Unauthorized
+            status: 401
+            code: unauthorized
+    Forbidden:
+      description: The token lacks the required scope (e.g. the agent trying to confirm an intent).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://errors.ledger.local/insufficient_scope
+            title: Insufficient scope
+            status: 403
+            code: insufficient_scope
+            detail: intents:confirm is required
+    NotFound:
+      description: The resource does not exist.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://errors.ledger.local/not_found
+            title: Not found
+            status: 404
+            code: not_found
+    IdempotencyInProgress:
+      description: Another request with the same Idempotency-Key is still being processed. Retry later.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://errors.ledger.local/idempotency_request_in_progress
+            title: Request in progress
+            status: 409
+            code: idempotency_request_in_progress
+    Unprocessable:
+      description: Valid request that breaks a business rule.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://errors.ledger.local/insufficient_funds
+            title: Insufficient funds
+            status: 422
+            code: insufficient_funds
+            detail: available balance 5000 is less than amount 12550
+
+  schemas:
+    AccountIdValue:
+      type: string
+      description: Account id (`acc_` + ULID).
+      pattern: '^acc_[0-9A-HJKMNP-TV-Z]{26}$'
+      example: acc_01JF8Q2Z7X3M9K4T6V5B1N0C2D
+    TransferIdValue:
+      type: string
+      description: Transfer id (`trf_` + ULID).
+      pattern: '^trf_[0-9A-HJKMNP-TV-Z]{26}$'
+      example: trf_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+    Currency:
+      type: string
+      description: ISO 4217 code. v0.1 supports INR only.
+      enum: [INR]
+    Amount:
+      type: integer
+      format: int64
+      description: Minor units (paise). 12550 = ₹125.50.
+      minimum: 1
+      example: 12550
+    Timestamp:
+      type: string
+      format: date-time
+      example: '2026-12-11T10:15:30Z'
+    Metadata:
+      type: object
+      description: Up to 20 free-form string key-value pairs.
+      maxProperties: 20
+      additionalProperties:
+        type: string
+        maxLength: 500
+
+    CreateAccountRequest:
+      type: object
+      required: [owner_name, currency]
+      additionalProperties: false
+      properties:
+        owner_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        currency:
+          $ref: '#/components/schemas/Currency'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+
+    Account:
+      type: object
+      required: [id, owner_name, currency, status, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/AccountIdValue'
+        owner_name:
+          type: string
+          example: Asha Verma
+        currency:
+          $ref: '#/components/schemas/Currency'
+        status:
+          type: string
+          enum: [active, frozen, closed]
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    Balance:
+      type: object
+      required: [account_id, currency, posted, pending_debits, available, as_of]
+      properties:
+        account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        posted:
+          type: integer
+          format: int64
+          example: 500000
+        pending_debits:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 12550
+        available:
+          type: integer
+          format: int64
+          example: 487450
+        as_of:
+          $ref: '#/components/schemas/Timestamp'
+
+    Entry:
+      type: object
+      description: One side of a balanced posting. Entries are append-only; corrections are reversal entries.
+      required: [id, account_id, transfer_id, direction, amount, currency, created_at]
+      properties:
+        id:
+          type: string
+          pattern: '^ent_[0-9A-HJKMNP-TV-Z]{26}$'
+          example: ent_01JF8R1A2B3C4D5E6F7G8H9J0K
+        account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        transfer_id:
+          $ref: '#/components/schemas/TransferIdValue'
+        direction:
+          type: string
+          enum: [debit, credit]
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        reverses_entry_id:
+          type: [string, 'null']
+          description: Set when this entry reverses an earlier one.
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    EntryList:
+      type: object
+      required: [data, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Entry'
+        has_more:
+          type: boolean
+
+    CreateTransferRequest:
+      type: object
+      required: [source_account_id, destination_account_id, amount, currency]
+      additionalProperties: false
+      properties:
+        source_account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        destination_account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        description:
+          type: string
+          maxLength: 500
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+
+    TransferStatus:
+      type: string
+      description: |
+        - `posted`: money moved.
+        - `held`: funds reserved, waiting for review; becomes `posted`, `voided` or `expired`.
+        - `voided`: a held transfer was cancelled; funds returned.
+        - `expired`: a held transfer was not reviewed in time; funds returned.
+        - `blocked`: rejected by fraud checks; no money moved.
+      enum: [posted, held, voided, expired, blocked]
+
+    RiskReason:
+      type: object
+      required: [code, detail]
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable reason.
+          example: velocity_5m_high
+        detail:
+          type: string
+          description: Plain-language explanation the agent can show to a user.
+          example: 6 transfers from this account in the last 5 minutes (usual is under 2).
+
+    RiskAssessment:
+      type: object
+      required: [decision, source, reasons]
+      properties:
+        decision:
+          type: string
+          enum: [approve, hold, block]
+        score:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: Model fraud probability; null when the rules fallback decided.
+          example: 0.83
+        source:
+          type: string
+          enum: [model, rules_fallback]
+          description: '`rules_fallback` when the risk service timed out or was unavailable.'
+        model_version:
+          type: [string, 'null']
+          example: lgbm-2026-12-22
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/RiskReason'
+
+    Transfer:
+      type: object
+      required: [id, source_account_id, destination_account_id, amount, currency, status, risk, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/TransferIdValue'
+        source_account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        destination_account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        status:
+          $ref: '#/components/schemas/TransferStatus'
+        description:
+          type: [string, 'null']
+        risk:
+          $ref: '#/components/schemas/RiskAssessment'
+        hold_expires_at:
+          description: Set while `status` is `held`.
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+      example:
+        id: trf_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+        source_account_id: acc_01JF8Q2Z7X3M9K4T6V5B1N0C2D
+        destination_account_id: acc_01JF8Q3A1B2C3D4E5F6G7H8J9K
+        amount: 12550
+        currency: INR
+        status: held
+        description: Rent share for December
+        risk:
+          decision: hold
+          score: 0.83
+          source: model
+          model_version: lgbm-2026-12-22
+          reasons:
+            - code: velocity_5m_high
+              detail: 6 transfers from this account in the last 5 minutes (usual is under 2).
+            - code: new_payee
+              detail: First transfer to this recipient.
+        hold_expires_at: '2026-12-12T10:15:30Z'
+        created_at: '2026-12-11T10:15:30Z'
+        updated_at: '2026-12-11T10:15:30Z'
+
+    TransferList:
+      type: object
+      required: [data, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transfer'
+        has_more:
+          type: boolean
+
+    CreateActionIntentRequest:
+      type: object
+      required: [type, params]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum: [create_dispute]
+          description: v0.1 supports disputes only. Refunds come later.
+        params:
+          $ref: '#/components/schemas/CreateDisputeParams'
+
+    CreateDisputeParams:
+      type: object
+      required: [transfer_id, reason]
+      additionalProperties: false
+      properties:
+        transfer_id:
+          $ref: '#/components/schemas/TransferIdValue'
+        reason:
+          type: string
+          enum: [not_recognized, duplicate, wrong_amount, service_not_received, other]
+        details:
+          type: string
+          maxLength: 1000
+
+    ActionIntent:
+      type: object
+      required: [id, type, params, status, summary, created_at, expires_at]
+      properties:
+        id:
+          type: string
+          pattern: '^int_[0-9A-HJKMNP-TV-Z]{26}$'
+          example: int_01JF8S2C3D4E5F6G7H8J9K0M1N
+        type:
+          type: string
+          enum: [create_dispute]
+        params:
+          $ref: '#/components/schemas/CreateDisputeParams'
+        status:
+          type: string
+          enum: [awaiting_confirmation, executed, cancelled, expired, failed]
+        summary:
+          type: string
+          description: Plain-language description shown to the human before they confirm. Written by the ledger, not the LLM.
+          example: 'Open a dispute on your ₹125.50 transfer to Ravi Kumar on 11 Dec (reason: not recognised).'
+        result:
+          description: Set once executed.
+          oneOf:
+            - type: object
+              required: [dispute_id]
+              properties:
+                dispute_id:
+                  type: string
+                  example: dsp_01JF8S5H4G3F2E1D0C9B8A7Z6Y
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        expires_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    Dispute:
+      type: object
+      required: [id, transfer_id, reason, status, created_at]
+      properties:
+        id:
+          type: string
+          pattern: '^dsp_[0-9A-HJKMNP-TV-Z]{26}$'
+          example: dsp_01JF8S5H4G3F2E1D0C9B8A7Z6Y
+        transfer_id:
+          $ref: '#/components/schemas/TransferIdValue'
+        reason:
+          type: string
+          enum: [not_recognized, duplicate, wrong_amount, service_not_received, other]
+        details:
+          type: [string, 'null']
+        status:
+          type: string
+          enum: [open, under_review, resolved_refunded, resolved_rejected]
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+          description: Stable machine-readable error code.
+          enum:
+            - validation_error
+            - unauthorized
+            - insufficient_scope
+            - not_found
+            - insufficient_funds
+            - currency_mismatch
+            - same_account
+            - account_not_active
+            - transfer_not_held
+            - intent_not_awaiting_confirmation
+            - idempotency_key_reused
+            - idempotency_request_in_progress
+        detail:
+          type: string
+        instance:
+          type: string

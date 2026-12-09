@@ -9,19 +9,21 @@ Shared local setup for my CV projects:
 
 | Path | Purpose |
 |---|---|
-| `docker-compose.yml` | Postgres 16 + pgvector, Redis 7 (Prism and Redpanda added later) |
+| `docker-compose.yml` | Postgres 16 + pgvector, Redis 7, Prism mocks of the ledger (:4010) and risk (:4011) APIs |
 | `postgres/init/` | Creates the `ledger` and `agent` databases and enables pgvector |
 | `contracts/` | API contracts between the projects (OpenAPI, interfaces, event schemas) |
 | `data-generator/` | Shared synthetic accounts and transactions with fraud labels |
 | `ci-templates/` | GitHub Actions templates copied into the project repos |
-| `scripts/smoke.sh` | Checks the stack is healthy |
+| `scripts/smoke.sh` | Checks Postgres, pgvector and Redis |
+| `scripts/contract-smoke.sh` | Checks the Prism mocks serve and enforce the contracts |
 
 ## Quick start
 
 ```bash
 cp .env.example .env          # optional: override ports or passwords
 docker compose up -d --wait   # start Postgres and Redis
-bash scripts/smoke.sh         # verify
+bash scripts/smoke.sh         # verify databases
+bash scripts/contract-smoke.sh  # verify API mocks
 docker compose down           # stop (add -v to wipe data)
 ```
 
