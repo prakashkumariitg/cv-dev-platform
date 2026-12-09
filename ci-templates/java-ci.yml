@@ -1,0 +1,14 @@
+# Template: Java/Spring CI with the Maven wrapper. Copy into a repo's .github/workflows/.
+name: java-ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: ./mvnw -B verify

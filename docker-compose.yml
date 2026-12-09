@@ -1,0 +1,60 @@
+# Shared local stack for the CV projects.
+# Start:  docker compose up -d --wait
+# Stop:   docker compose down        (add -v to also delete data)
+name: cvp
+
+services:
+  postgres:
+    # Postgres 16 with the pgvector extension (used by the agent's semantic cache).
+    image: pgvector/pgvector:pg16
+    container_name: cvp-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpass}
+      POSTGRES_DB: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on first start with an empty volume: creates the ledger and agent databases.
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    # Used for idempotency/rate-limit state and live fraud features.
+    image: redis:7-alpine
+    container_name: cvp-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # --- Added later in the plan (uncomment when you reach that step) ---
+  # Fri 11 Dec: Prism mock of the ledger API, built from contracts/ledger-openapi.yaml
+  # prism:
+  #   image: stoplight/prism:5
+  #   command: mock -h 0.0.0.0 /contracts/ledger-openapi.yaml
+  #   volumes: ["./contracts:/contracts:ro"]
+  #   ports: ["4010:4010"]
+  #
+  # January (gate F1): Redpanda as a Kafka-compatible broker for the outbox
+  # redpanda:
+  #   image: redpandadata/redpanda:latest
+  #   command: redpanda start --mode dev-container --smp 1 --overprovisioned
+  #   ports: ["19092:19092"]
+
+volumes:
+  pgdata:
+  redisdata:
