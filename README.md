@@ -9,7 +9,8 @@ Shared local setup for my CV projects:
 
 | Path | Purpose |
 |---|---|
-| `docker-compose.yml` | Postgres 16 + pgvector, Redis 7, Prism mocks of the ledger (:4010) and risk (:4011) APIs |
+| `docker-compose.yml` | Postgres 16 + pgvector, Redis 7, Prism mocks of the ledger (:4010) and risk (:4011) APIs, Swagger UI docs (:8081) |
+| `swagger-ui/` | Swagger UI setup: both contracts, with "Try it out" against the mocks |
 | `postgres/init/` | Creates the `ledger` and `agent` databases and enables pgvector |
 | `contracts/` | API contracts between the projects (OpenAPI, interfaces, event schemas) |
 | `data-generator/` | Shared synthetic accounts and transactions with fraud labels |
@@ -32,3 +33,4 @@ Connection strings (defaults):
 - Ledger DB: `postgresql://dev:devpass@localhost:5432/ledger`
 - Agent DB: `postgresql://dev:devpass@localhost:5432/agent`
 - Redis: `redis://localhost:6379`
+- API docs (Swagger UI): http://localhost:8081. Pick **Prism mock** in the Servers dropdown to use "Try it out".

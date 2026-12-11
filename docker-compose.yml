@@ -63,6 +63,17 @@ services:
       - "4011:4011"
     restart: unless-stopped
 
+  # Readable API docs for both contracts, with "Try it out" against the Prism mocks.
+  swagger-ui:
+    image: swaggerapi/swagger-ui:v5.17.14
+    container_name: cvp-swagger-ui
+    volumes:
+      - ./contracts:/usr/share/nginx/html/specs:ro
+      - ./swagger-ui/swagger-initializer.js:/usr/share/nginx/html/swagger-initializer.js:ro
+    ports:
+      - "8081:8080"
+    restart: unless-stopped
+
   # --- Added later in the plan (uncomment when you reach that step) ---
   # January (gate F1): Redpanda as a Kafka-compatible broker for the outbox
   # redpanda:
