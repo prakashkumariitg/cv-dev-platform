@@ -7,3 +7,6 @@ Thumbs.db
 __pycache__/
 .venv/
 data-generator/output/
+
+# Python packaging build files
+*.egg-info/
