@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Fraud Risk Scoring API
-  version: 0.1.0
+  version: 0.1.1
   summary: Real-time approve / hold / block decisions for ledger transfers.
   description: |
     Contract between the ledger service (caller) and the risk service (both inside project A).
@@ -9,9 +9,11 @@ info:
     - The ledger calls `POST /v1/score` **before** moving money, with a **50 ms timeout**.
     - If the call times out, fails or returns an error, the **ledger** applies its own simple rules and records
       `source: rules_fallback` on the transfer. The risk service never needs to know about the fallback.
-    - Money is in minor units (paise). Scoring is read-only: it never changes ledger state, so it needs no
-      idempotency key. The risk service updates its live velocity features from the ledger's event stream
-      (planned for January), not from this call.
+    - Money is in minor units (paise). Scoring never changes ledger state. The risk service records each scored
+      transfer in its own live features (Redis), keyed by `transfer_id`: a repeated call for the same transfer
+      returns the first answer and is recorded once, so the ledger may retry safely without an idempotency key.
+      Planned for January: features updated from the ledger's event stream instead, so only transfers the
+      ledger actually created count.
 servers:
   - url: http://localhost:8090
     description: Local risk service
