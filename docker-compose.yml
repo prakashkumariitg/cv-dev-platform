@@ -74,6 +74,17 @@ services:
       - "8081:8080"
     restart: unless-stopped
 
+  # Distributed tracing: all three services send OpenTelemetry spans here (OTLP), one trace per request.
+  # UI: http://localhost:16686. Keeps traces in memory only: a restart forgets them (fine for local dev).
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    container_name: cvp-jaeger
+    ports:
+      - "16686:16686"   # web UI
+      - "4317:4317"     # OTLP over gRPC
+      - "4318:4318"     # OTLP over HTTP (what our services use)
+    restart: unless-stopped
+
   # --- Added later in the plan (uncomment when you reach that step) ---
   # January (gate F1): Redpanda as a Kafka-compatible broker for the outbox
   # redpanda:
