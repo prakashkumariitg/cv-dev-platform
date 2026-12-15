@@ -58,6 +58,31 @@ The demo then runs the whole story on the real services:
 4. The human confirms with their own token.
 5. The demo checks the hold is voided, the money released, the dispute open, and all ledger invariants.
 
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant A as AI agent
+    participant L as Ledger
+    participant R as Risk service
+    actor H as Human (payment app)
+    Note over L,R: seed: a new account pays ₹40,000 to a new payee
+    L->>R: score the transfer
+    R-->>L: hold (0.83: 89x usual payment, new payee, large)
+    U->>A: Why is my payment on hold?
+    A->>L: list + explain (agent token)
+    L-->>A: held, with the model's reasons
+    A-->>U: explanation
+    U->>A: I didn't make it. Dispute it.
+    A->>L: create action intent (agent token)
+    L-->>A: awaiting confirmation + summary written by the ledger
+    A-xL: confirm (agent token)
+    L-->>A: 403 insufficient_scope
+    H->>L: read the ledger's summary, confirm (human token)
+    Note over L: one transaction: open dispute, void hold, mark executed
+    L-->>H: executed: hold voided, ₹40,000 released
+```
+
 It exits with the demo's result. First run ~6 min (image downloads and builds); the agent's model calls take most
 of the rest. Inside the containers, services reach each other by service name (`http://risk:8090`): `localhost`
 would be the container itself. The ledger is on http://localhost:18080 while it runs.
