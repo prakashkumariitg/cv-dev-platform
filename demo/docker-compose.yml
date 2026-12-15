@@ -1,0 +1,74 @@
+# The whole end-to-end demo with one command. The three repos must sit side by side (demo/run.sh clones them):
+#   <folder>/0-dev-platform  <folder>/1-ai-agent-llm-gateway  <folder>/2-payment-ledger-fraud-detection
+#
+#   docker compose -f 0-dev-platform/demo/docker-compose.yml up --build --exit-code-from demo
+#
+# Builds the ledger, the risk service and the agent from source, starts them in dependency order (each waits for
+# the one before to be HEALTHY, not merely started), then runs the demo and exits with its result. The LLM runs on
+# the host (Ollama with qwen3:4b): set OLLAMA_URL to use another one. Separate project and ports from the dev stack.
+name: cvp-demo
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: devpass
+      POSTGRES_DB: postgres
+    volumes:
+      - ../postgres/init:/docker-entrypoint-initdb.d:ro    # creates the ledger database on first start
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev -d ledger"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  risk:
+    build: ../../2-payment-ledger-fraud-detection/risk-service
+    environment:
+      RISK_REDIS_URL: redis://redis:6379/0          # service names are hostnames; localhost = this container
+    depends_on:
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  ledger:
+    build: ../../2-payment-ledger-fraud-detection/ledger-service
+    environment:
+      LEDGER_DB_URL: jdbc:postgresql://postgres:5432/ledger
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: devpass
+      RISK_URL: http://risk:8090
+    ports:
+      - "18080:8080"                                 # to look around during the demo
+    depends_on:
+      postgres: {condition: service_healthy}
+      risk: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8080/actuator/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 60s
+
+  demo:
+    build: ../../1-ai-agent-llm-gateway
+    environment:
+      LEDGER_URL: http://ledger:8080
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      AGENT_REDIS_URL: redis://redis:6379/1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"          # Linux; Docker Desktop provides it already
+    depends_on:
+      ledger: {condition: service_healthy}

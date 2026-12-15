@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Payment Ledger API
-  version: 0.1.0
+  version: 0.2.0
   summary: Double-entry payment ledger with real-time fraud decisions.
   description: |
     Contract between the ledger service (project A) and its clients, including the AI support agent (project C).
@@ -642,6 +642,11 @@ components:
           $ref: '#/components/schemas/Currency'
         metadata:
           $ref: '#/components/schemas/Metadata'
+        owner_id:
+          type: string
+          pattern: '^usr_[a-z0-9_]{1,40}$'
+          description: The user this account belongs to. Tokens act for a user, so ownership checks compare this.
+          example: usr_asha
 
     Account:
       type: object

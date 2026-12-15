@@ -17,6 +17,7 @@ Shared local setup for my CV projects:
 | `ci-templates/` | GitHub Actions templates copied into the project repos |
 | `scripts/smoke.sh` | Checks Postgres, pgvector and Redis |
 | `scripts/contract-smoke.sh` | Checks the Prism mocks serve and enforce the contracts |
+| `demo/` | The end-to-end demo: builds the ledger, risk service and agent from source and runs the whole story with one command |
 
 ## Quick start
 
@@ -34,3 +35,30 @@ Connection strings (defaults):
 - Agent DB: `postgresql://dev:devpass@localhost:5432/agent`
 - Redis: `redis://localhost:6379`
 - API docs (Swagger UI): http://localhost:8081. Pick **Prism mock** in the Servers dropdown to use "Try it out".
+
+## End-to-end demo (one command)
+
+From an **empty folder**, with git, Docker (compose v2) and Ollama serving `qwen3:4b` on this machine:
+
+```bash
+git clone https://github.com/prakashkumariitg/cv-dev-platform.git 0-dev-platform
+sh 0-dev-platform/demo/run.sh        # clones the other two repos beside it, builds, runs, cleans up
+```
+
+The three repos sit side by side because the compose file builds each service from its own repo:
+
+- `postgres` and `redis` start first.
+- The risk service waits for Redis to be **healthy**, and the ledger waits for Postgres and the risk service.
+- The demo container waits for the ledger.
+
+The demo then runs the whole story on the real services:
+1. The fraud model holds a ₹40,000 payment.
+2. The agent explains it and prepares a dispute.
+3. The agent's own token is refused (403).
+4. The human confirms with their own token.
+5. The demo checks the hold is voided, the money released, the dispute open, and all ledger invariants.
+
+It exits with the demo's result. First run ~6 min (image downloads and builds); the agent's model calls take most
+of the rest. Inside the containers, services reach each other by service name (`http://risk:8090`): `localhost`
+would be the container itself. The ledger is on http://localhost:18080 while it runs.
+

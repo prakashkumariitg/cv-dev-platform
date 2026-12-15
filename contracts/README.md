@@ -4,7 +4,7 @@ The single source of truth for how the projects talk to each other. Change a con
 
 | File | Owner | Used by | Planned |
 |---|---|---|---|
-| `ledger-openapi.yaml` | 2-payment-ledger-fraud-detection | 1-ai-agent-llm-gateway (tools), Prism mock on :4010 | **v0.1 done** (11 Dec) |
+| `ledger-openapi.yaml` | 2-payment-ledger-fraud-detection | 1-ai-agent-llm-gateway (tools), Prism mock on :4010 | **v0.2** (15 Dec): `owner_id` on account creation; intents and disputes now real in the ledger |
 | `risk-openapi.yaml` | risk service (inside project A) | ledger service, Prism mock on :4011 | **v0.1 done** (11 Dec) |
 | `vector_index.py` (`VectorIndex` protocol) | 1-ai-agent-llm-gateway | pgvector adapter now, C++ engine later (optional) | January |
 | `events/*.json` (Kafka event schemas) | project A | outbox consumers | January |
