@@ -41,6 +41,28 @@ services:
       retries: 20
     restart: unless-stopped
 
+  redpanda:
+    # Kafka-compatible broker (one C++ binary, no JVM or ZooKeeper) for the ledger's outbox events.
+    # Clients on the host use localhost:19092; containers on this network use redpanda:9092.
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    container_name: cvp-redpanda
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "${REDPANDA_PORT:-19092}:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
   # Mock servers generated from the API contracts. They return the examples in the specs and
   # reject requests that don't match the contract (wrong fields, missing headers, missing auth).
   prism-ledger:

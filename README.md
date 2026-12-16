@@ -9,7 +9,7 @@ Shared local setup for my CV projects:
 
 | Path | Purpose |
 |---|---|
-| `docker-compose.yml` | Postgres 16 + pgvector, Redis 7, Prism mocks of the ledger (:4010) and risk (:4011) APIs, Swagger UI docs (:8081), Jaeger 2.23 for traces (UI :16686, OTLP :4318) |
+| `docker-compose.yml` | Postgres 16 + pgvector, Redis 7, Redpanda (Kafka API, :19092), Prism mocks of the ledger (:4010) and risk (:4011) APIs, Swagger UI docs (:8081), Jaeger 2.23 for traces (UI :16686, OTLP :4318) |
 | `swagger-ui/` | Swagger UI setup: both contracts, with "Try it out" against the mocks |
 | `postgres/init/` | Creates the `ledger` and `agent` databases and enables pgvector |
 | `contracts/` | API contracts between the projects (OpenAPI, interfaces, event schemas) |
@@ -34,6 +34,7 @@ Connection strings (defaults):
 - Ledger DB: `postgresql://dev:devpass@localhost:5432/ledger`
 - Agent DB: `postgresql://dev:devpass@localhost:5432/agent`
 - Redis: `redis://localhost:6379`
+- Redpanda (Kafka): `localhost:19092`, topic `ledger.transfers` (the ledger's outbox events)
 - API docs (Swagger UI): http://localhost:8081. Pick **Prism mock** in the Servers dropdown to use "Try it out".
 
 ## End-to-end demo (one command)
