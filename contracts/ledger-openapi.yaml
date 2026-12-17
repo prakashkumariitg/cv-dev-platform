@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Payment Ledger API
-  version: 0.2.0
+  version: 0.3.0
   summary: Double-entry payment ledger with real-time fraud decisions.
   description: |
     Contract between the ledger service (project A) and its clients, including the AI support agent (project C).
@@ -27,6 +27,8 @@ security:
 tags:
   - name: Accounts
   - name: Transfers
+  - name: Payouts
+    description: Money sent to an outside bank, as a saga (reserve, fee, bank, settle; compensated on failure).
   - name: Action intents
     description: Human-in-the-loop confirmation for actions requested by the AI agent.
   - name: Disputes
@@ -297,6 +299,71 @@ paths:
           $ref: '#/components/responses/IdempotencyInProgress'
         '422':
           $ref: '#/components/responses/Unprocessable'
+
+  /v1/payouts:
+    post:
+      tags: [Payouts]
+      operationId: createPayout
+      summary: Send money to an outside bank account
+      description: |
+        Accepted at once (`202`); the steps run afterwards. Poll `GET /v1/payouts/{payout_id}` until `status` is
+        `completed` or `failed`. A failed payout has given back the amount and the fee.
+      security:
+        - bearerAuth: [ledger:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePayoutRequest'
+      responses:
+        '202':
+          description: Payout accepted (or replayed).
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /v1/payouts/{payout_id}:
+    get:
+      tags: [Payouts]
+      operationId: getPayout
+      summary: Get a payout and the transfers its steps made
+      description: "`status` is for customers; `step` says which saga step comes next."
+      security:
+        - bearerAuth: [ledger:read]
+      parameters:
+        - name: payout_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/PayoutIdValue'
+      responses:
+        '200':
+          description: The payout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /v1/action-intents:
     post:
@@ -858,6 +925,66 @@ components:
             $ref: '#/components/schemas/Transfer'
         has_more:
           type: boolean
+
+    PayoutIdValue:
+      type: string
+      description: Payout id (`pay_` + ULID). Also the reference the bank deduplicates on.
+      pattern: '^pay_[0-9A-HJKMNP-TV-Z]{26}$'
+      example: pay_01JF8R0P9Q8R7S6T5V4W3X2Y1Z
+    CreatePayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [source_account_id, bank_account, amount, currency]
+      properties:
+        source_account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        bank_account:
+          type: string
+          description: The account at the outside bank.
+          pattern: '^[A-Za-z0-9-]{4,34}$'
+          example: HDFC-0042
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    Payout:
+      type: object
+      required: [id, source_account_id, bank_account, amount, fee, currency, status, step, transfers, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/PayoutIdValue'
+        source_account_id:
+          $ref: '#/components/schemas/AccountIdValue'
+        bank_account:
+          type: string
+          example: HDFC-0042
+        amount:
+          $ref: '#/components/schemas/Amount'
+        fee:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        status:
+          type: string
+          enum: [processing, awaiting_review, completed, failed]
+          example: processing
+        step:
+          type: string
+          enum: [reserving, awaiting_review, charging_fee, sending, settling, refunding_fee, refunding, completed, failed]
+          example: sending
+        failure_code:
+          type: [string, 'null']
+          description: Why it failed, e.g. `insufficient_funds`, `reserve_voided`, `bank_refused_account_closed`.
+          example: null
+        transfers:
+          type: object
+          description: "The transfer made by each finished step: reserve, fee, settle, refund_fee, refund."
+          additionalProperties:
+            $ref: '#/components/schemas/TransferIdValue'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
 
     CreateActionIntentRequest:
       type: object
